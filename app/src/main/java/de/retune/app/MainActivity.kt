@@ -208,6 +208,23 @@ private fun ReTuneApp() {
                         Spacer(Modifier.height(8.dp))
                         Text("ReTune sucht anhand von Titel und Interpret nach passenden Musikdatenbank-Einträgen. Du entscheidest, welcher Treffer stimmt.", color = Muted, fontSize = 12.sp)
                         Spacer(Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val searchText = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ")
+                                val encoded = URLEncoder.encode(searchText, "UTF-8")
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded"))
+                                context.startActivity(intent)
+                                status = "YouTube-Suche geöffnet. Wiedergabe erfolgt offiziell in YouTube; ReTune übernimmt keine Tonspur."
+                            },
+                            enabled = title.isNotBlank() || artist.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Search, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Titel auf YouTube suchen")
+                        }
+                        Text("YouTube dient hier zum Finden und offiziellen Abspielen. Eine Audio-Extraktion oder Stream-Aufzeichnung findet nicht statt.", color = Muted, fontSize = 11.sp)
+                        Spacer(Modifier.height(12.dp))
                         Button(
                             onClick = {
                                 searching = true
