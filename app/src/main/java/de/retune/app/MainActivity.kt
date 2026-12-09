@@ -26,6 +26,61 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.media.MediaMetadataRetriever
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URLEncoder
+import java.net.URL
+import org.json.JSONObject
+
+private data class RecordingMatch(
+    val title: String,
+    val artist: String,
+    val date: String,
+    val releaseId: String
+)
+
+private suspend fun findRecordings(title: String, artist: String): List<RecordingMatch> = withContext(Dispatchers.IO) {
+    val query = buildString {
+        if (title.isNotBlank()) append("recording:\"").append(title.replace("\"", "")).append("\"")
+        if (artist.isNotBlank()) {
+            if (isNotEmpty()) append(" AND ")
+            append("artist:\"").append(artist.replace("\"", "")).append("\"")
+        }
+    }
+    if (query.isBlank()) return@withContext emptyList()
+    val encoded = URLEncoder.encode(query, "UTF-8")
+    val connection = (URL("https://musicbrainz.org/ws/2/recording/?query=$encoded&fmt=json&limit=8").openConnection() as HttpURLConnection)
+    try {
+        connection.connectTimeout = 10000
+        connection.readTimeout = 12000
+        connection.setRequestProperty("User-Agent", "ReTune/0.1 (Android music metadata lookup)")
+        connection.setRequestProperty("Accept", "application/json")
+        val body = connection.inputStream.bufferedReader().use { it.readText() }
+        val recordings = JSONObject(body).optJSONArray("recordings") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until recordings.length()) {
+                val item = recordings.optJSONObject(i) ?: continue
+                val credits = item.optJSONArray("artist-credit")
+                val artistName = if (credits != null && credits.length() > 0) {
+                    credits.optJSONObject(0)?.optJSONObject("artist")?.optString("name").orEmpty()
+                        .ifBlank { credits.optJSONObject(0)?.optString("name").orEmpty() }
+                } else ""
+                val releases = item.optJSONArray("releases")
+                val release = releases?.optJSONObject(0)
+                add(RecordingMatch(
+                    title = item.optString("title"),
+                    artist = artistName,
+                    date = release?.optString("date").orEmpty().ifBlank { "Jahr unbekannt" },
+                    releaseId = release?.optString("id").orEmpty()
+                ))
+            }
+        }
+    } finally {
+        connection.disconnect()
+    }
+}
 
 private val Ink = Color(0xFF080D17)
 private val Panel = Color(0xFF111B2B)
@@ -48,6 +103,9 @@ private fun ReTuneApp() {
     var outputUri by remember { mutableStateOf<Uri?>(null) }
     var status by remember { mutableStateOf("Bereit für deine Musik") }
     var sourceMatches by remember { mutableStateOf(false) }
+    var matches by remember { mutableStateOf<List<RecordingMatch>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
 
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -65,6 +123,7 @@ private fun ReTuneApp() {
             finally { retriever.release() }
             status = "Datei geladen – bereit zur Analyse"
             sourceMatches = false
+            matches = emptyList()
         }
     }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -141,6 +200,58 @@ private fun ReTuneApp() {
                     }
                 }
                 Spacer(Modifier.height(14.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(22.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                        Text("ORIGINALAUFNAHME FINDEN", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text("ReTune sucht anhand von Titel und Interpret nach passenden Musikdatenbank-Einträgen. Du entscheidest, welcher Treffer stimmt.", color = Muted, fontSize = 12.sp)
+                        Spacer(Modifier.height(12.dp))
+                        Button(
+                            onClick = {
+                                searching = true
+                                matches = emptyList()
+                                status = "Suche in MusicBrainz läuft …"
+                                scope.launch {
+                                    val result = runCatching { findRecordings(title, artist) }
+                                    matches = result.getOrDefault(emptyList())
+                                    searching = false
+                                    status = when {
+                                        result.isFailure -> "Quellenabgleich fehlgeschlagen. Bitte Internetverbindung prüfen."
+                                        matches.isEmpty() -> "Keine eindeutigen Treffer. Du kannst Titel und Interpret prüfen."
+                                        else -> "${matches.size} mögliche Aufnahme(n) gefunden – bitte bestätigen."
+                                    }
+                                }
+                            },
+                            enabled = audioUri != null && !searching && (title.isNotBlank() || artist.isNotBlank()),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF203449))
+                        ) {
+                            if (searching) CircularProgressIndicator(Modifier.size(18.dp), color = Cyan, strokeWidth = 2.dp)
+                            else Icon(Icons.Rounded.Search, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (searching) "Suche läuft …" else "Passende Originale suchen")
+                        }
+                        matches.forEach { match ->
+                            Spacer(Modifier.height(9.dp))
+                            Surface(color = Color(0xFF19283A), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable {
+                                title = match.title
+                                artist = match.artist
+                                sourceMatches = true
+                                status = "Metadaten-Treffer bestätigt. Die Audiodatei wurde noch nicht ersetzt."
+                            }) {
+                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(match.title, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                        Text(match.artist, color = Muted, fontSize = 12.sp)
+                                        Text(match.date, color = Muted, fontSize = 11.sp)
+                                    }
+                                    Icon(Icons.Rounded.CheckCircle, null, tint = if (sourceMatches && title == match.title && artist == match.artist) Cyan else Muted)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
                 OutlinedButton(onClick = { folderPicker.launch(null) }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Rounded.Folder, null); Spacer(Modifier.width(8.dp)); Text(if (outputUri == null) "Speicherordner festlegen" else "Speicherordner ausgewählt")
                 }
@@ -149,7 +260,7 @@ private fun ReTuneApp() {
                     status = when {
                         audioUri == null -> "Bitte zuerst eine Musikdatei öffnen."
                         outputUri == null -> "Bitte zuerst den Zielordner festlegen."
-                        else -> "Import bereit. Quellenabgleich und Audio-Engine werden als nächste Verarbeitungsschritte aktiviert."
+                        else -> "Import bereit. Bitte zuerst passende Originalaufnahmen suchen oder Metadaten prüfen."
                     }
                 }, modifier = Modifier.fillMaxWidth().height(54.dp), enabled = audioUri != null, colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = Ink)) {
                     Icon(Icons.Rounded.GraphicEq, null); Spacer(Modifier.width(9.dp)); Text("Analyse starten", fontWeight = FontWeight.Bold)
