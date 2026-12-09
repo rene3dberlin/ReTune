@@ -96,17 +96,18 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun ReTuneApp() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val preferences = remember { context.getSharedPreferences("retune_settings", android.content.Context.MODE_PRIVATE) }
     var audioUri by remember { mutableStateOf<Uri?>(null) }
     var audioName by remember { mutableStateOf("Noch kein Titel ausgewählt") }
     var artist by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
-    var outputUri by remember { mutableStateOf<Uri?>(null) }
+    var outputUri by remember { mutableStateOf(preferences.getString("output_tree_uri", null)?.let(Uri::parse)) }
     var status by remember { mutableStateOf("Bereit für deine Musik") }
     var sourceMatches by remember { mutableStateOf(false) }
     var matches by remember { mutableStateOf<List<RecordingMatch>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val context = androidx.compose.ui.platform.LocalContext.current
 
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -129,6 +130,7 @@ private fun ReTuneApp() {
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             outputUri = uri
+            preferences.edit().putString("output_tree_uri", uri.toString()).apply()
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             status = "Zielordner gespeichert"
         }
